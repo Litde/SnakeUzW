@@ -14,6 +14,7 @@ class SnakeEnvironment:
         self.food: set[GridPos] = set()
         self.max_food = max_food
         self.wrap = wrap
+        self.suicide_penalty = -10.0
         self.step_count = 0
         self.max_steps = 10000
         self.rng = random.Random(seed)
@@ -118,13 +119,17 @@ class SnakeEnvironment:
             nx, ny = hx + dx, hy + dy
             nx, ny = self._apply_wrap((nx, ny))
             next_pos[s] = (nx, ny)
+        n = len(self.snakes)
         rewards = [0.0 for _ in self.snakes]
         dones = [not s.alive for s in self.snakes]
+        kill_events = [False] * n
+        suicide_events = [False] * n
+        eat_events = [False] * n
         for s, pos in list(next_pos.items()):
             if not self.wrap and not self.in_bounds(pos):
                 s.kill()
                 idx = self.snakes.index(s)
-                rewards[idx] += -10.0
+                rewards[idx] = 0.0
                 dones[idx] = True
                 del next_pos[s]
         pos_to_snakes: Dict[GridPos, List[Snake]] = {}
@@ -135,7 +140,7 @@ class SnakeEnvironment:
                 for s in snakes:
                     s.kill()
                     idx = self.snakes.index(s)
-                    rewards[idx] += -10.0
+                    rewards[idx] = 0.0
                     dones[idx] = True
                     if s in next_pos:
                         del next_pos[s]
@@ -149,8 +154,8 @@ class SnakeEnvironment:
                     s2.kill()
                     idx1 = self.snakes.index(s1)
                     idx2 = self.snakes.index(s2)
-                    rewards[idx1] += -10.0
-                    rewards[idx2] += -10.0
+                    rewards[idx1] = 0.0
+                    rewards[idx2] = 0.0
                     dones[idx1] = True
                     dones[idx2] = True
                     if s1 in next_pos:
@@ -166,7 +171,8 @@ class SnakeEnvironment:
                     if pos in other.body[1:]:
                         s.kill()
                         idx = self.snakes.index(s)
-                        rewards[idx] += -10.0
+                        rewards[idx] = self.suicide_penalty
+                        suicide_events[idx] = True
                         dones[idx] = True
                         if s in next_pos:
                             del next_pos[s]
@@ -175,11 +181,14 @@ class SnakeEnvironment:
                     if pos in other.occupies():
                         s.kill()
                         idx = self.snakes.index(s)
-                        rewards[idx] += -10.0
+                        rewards[idx] = 0.0
                         dones[idx] = True
                         try:
                             owner_idx = self.snakes.index(other)
-                            rewards[owner_idx] += 15.0
+                            # only award kill if owner is alive and did not commit suicide
+                            if other.alive and not suicide_events[owner_idx]:
+                                rewards[owner_idx] += 15.0
+                                kill_events[owner_idx] = True
                         except ValueError:
                             pass
                         if s in next_pos:
@@ -192,6 +201,7 @@ class SnakeEnvironment:
                 self.food.remove(pos)
                 idx = self.snakes.index(s)
                 rewards[idx] += 10.0
+                eat_events[idx] = True
         for s in self.snakes:
             if s.alive:
                 grow = (s in eaters)
@@ -201,7 +211,7 @@ class SnakeEnvironment:
                 dones[idx] = not s.alive
         self.place_food(self.max_food - len(self.food))
         observations = [{'head': s.head, 'body': list(s.body), 'alive': s.alive} for s in self.snakes]
-        info = {'step': self.step_count, 'food': list(self.food)}
+        info = {'step': self.step_count, 'food': list(self.food), 'kill_events': kill_events, 'suicide_events': suicide_events, 'eat_events': eat_events}
         return observations, rewards, dones, info
 
     def get_state(self):
