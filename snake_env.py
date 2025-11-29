@@ -1,257 +1,200 @@
+import pygame
 import random
-from typing import List, Tuple, Optional, Sequence, Dict
-from snake import Snake
-
-GridPos = Tuple[int, int]
+from snake import Snake, DIRECTIONS
+from typing import Tuple, List
 
 
 class SnakeEnvironment:
-    def __init__(self, width: int = 64, height: int = 64, max_food: int = 10, wrap: bool = False, seed: Optional[int] = None):
+    def __init__(self, width=16, height=16, render=True, cell_size=8, fps=60):
         self.width = width
         self.height = height
-        self.snakes: List[Snake] = []
-        self.spawn_points: List[GridPos] = []
-        self.food: set[GridPos] = set()
-        self.max_food = max_food
-        self.wrap = wrap
-        self.suicide_penalty = -10.0
-        self.step_count = 0
-        self.max_steps = 10000
-        self.rng = random.Random(seed)
+        self.render_enabled = render
+        self.cell_size = cell_size
+        self.fps = fps
 
-    def seed(self, s: Optional[int]):
-        self.rng.seed(s)
+        if render:
+            pygame.init()
+            self.screen = pygame.display.set_mode((width * cell_size, height * cell_size))
+            self.clock = pygame.time.Clock()
+            pygame.display.set_caption("Two-Snake SARSA Environment")
 
-    def in_bounds(self, pos: GridPos) -> bool:
+        self.reset()
+
+    def reset(self):
+        margin = 5
+        min_sep = 6
+        while True:
+            s1_pos = (random.randint(margin, self.width - margin - 1), random.randint(margin, self.height - margin - 1))
+            s2_pos = (random.randint(margin, self.width - margin - 1), random.randint(margin, self.height - margin - 1))
+            if s1_pos != s2_pos and (abs(s1_pos[0] - s2_pos[0]) + abs(s1_pos[1] - s2_pos[1])) >= min_sep:
+                break
+        self.snake1 = Snake(id=1, initial_position=s1_pos, initial_length=3, direction=DIRECTIONS["RIGHT"])
+        self.snake2 = Snake(id=2, initial_position=s2_pos, initial_length=3, direction=DIRECTIONS["LEFT"])
+        self.food = self._random_empty_cell()
+        self.done = False
+        return self.get_state()
+
+    def _random_empty_cell(self):
+        occupied = self.snake1.occupies() | self.snake2.occupies()
+        while True:
+            p = (random.randint(0, self.width - 1), random.randint(0, self.height - 1))
+            if p not in occupied:
+                return p
+
+    def _action_to_dir(self, action):
+        if action == 0: return DIRECTIONS["UP"]
+        if action == 1: return DIRECTIONS["RIGHT"]
+        if action == 2: return DIRECTIONS["DOWN"]
+        if action == 3: return DIRECTIONS["LEFT"]
+
+    def _danger(self, head, direction):
+        x, y = head
+        dx, dy = direction
+
+        front = (x + dx, y + dy)
+        left  = (x + dy, y - dx)
+        right = (x - dy, y + dx)
+
+        def blocked(pos):
+            px, py = pos
+            if px < 0 or px >= self.width: return 1
+            if py < 0 or py >= self.height: return 1
+            if pos in self.snake1.occupies(): return 1
+            if pos in self.snake2.occupies(): return 1
+            return 0
+
+        return blocked(front), blocked(left), blocked(right)
+
+    def _state_for(self, me, other):
+        ax, ay = me.head
+        bx, by = other.head
+        fx, fy = self.food
+
+        dx_food = fx - ax
+        dy_food = fy - ay
+
+        dx_enemy = bx - ax
+        dy_enemy = by - ay
+
+        def bin(v):
+            if v < -5: return -2
+            if v < 0: return -1
+            if v == 0: return 0
+            if v <= 5: return 1
+            return 2
+
+        front, left, right = self._danger(me.head, me.direction)
+
+        return (
+            bin(dx_food),
+            bin(dy_food),
+            bin(dx_enemy),
+            bin(dy_enemy),
+            front,
+            left,
+            right,
+        )
+
+    def get_state(self):
+        return self._state_for(self.snake1, self.snake2), self._state_for(self.snake2, self.snake1)
+
+    def step(self, action1, action2) -> Tuple[Tuple, Tuple[int, int], bool]:
+        if self.done:
+            return self.get_state(), (0, 0), True
+
+        self.snake1.set_direction(self._action_to_dir(action1))
+        self.snake2.set_direction(self._action_to_dir(action2))
+
+        hx1, hy1 = self.snake1.head
+        dx1, dy1 = self.snake1.direction
+        new_head1 = (hx1 + dx1, hy1 + dy1)
+
+        hx2, hy2 = self.snake2.head
+        dx2, dy2 = self.snake2.direction
+        new_head2 = (hx2 + dx2, hy2 + dy2)
+
+        r1 = 0
+        r2 = 0
+
+        if not self._in_bounds(new_head1):
+            self.snake1.kill()
+            r1 = -1
+            self.done = True
+
+        if not self._in_bounds(new_head2):
+            self.snake2.kill()
+            r2 = -1
+            self.done = True
+
+        if new_head1 == new_head2:
+            self.snake1.kill()
+            self.snake2.kill()
+            r1 = r2 = -1
+            self.done = True
+        else:
+            if new_head1 in self.snake2.occupies():
+                self.snake1.kill()
+                r1 = -2
+                self.done = True
+            if new_head2 in self.snake1.occupies():
+                self.snake2.kill()
+                r2 = -2
+                self.done = True
+
+        grow1 = (new_head1 == self.food) and self.snake1.alive
+        grow2 = (new_head2 == self.food) and self.snake2.alive and not grow1
+
+        if grow1:
+            r1 += 1
+        if grow2:
+            r2 += 1
+
+        if self.snake1.alive:
+            self.snake1.step(grow=grow1)
+        if self.snake2.alive:
+            self.snake2.step(grow=grow2)
+
+        if grow1 or grow2:
+            self.food = self._random_empty_cell()
+
+        if not self.done:
+            r1 -= 0.005
+            r2 -= 0.005
+
+        if self.render_enabled:
+            self.render()
+
+        return self.get_state(), (r1, r2), self.done
+
+    def _in_bounds(self, pos):
         x, y = pos
         return 0 <= x < self.width and 0 <= y < self.height
 
-    def add_spawn_point(self, pos: GridPos) -> bool:
-        if not self.in_bounds(pos):
-            return False
-        if pos in self.spawn_points:
-            return False
-        self.spawn_points.append(pos)
-        return True
-
-    def remove_spawn_point(self, pos: GridPos) -> bool:
-        if pos in self.spawn_points:
-            self.spawn_points.remove(pos)
-            return True
-        return False
-
-    def random_empty_cell(self) -> Optional[GridPos]:
-        attempts = 200
-        occupied = set()
-        for s in self.snakes:
-            occupied |= s.occupies()
-        occupied |= set(self.spawn_points)
-        occupied |= self.food
-        for _ in range(attempts):
-            p = (self.rng.randrange(self.width), self.rng.randrange(self.height))
-            if p not in occupied:
-                return p
-        for y in range(self.height):
-            for x in range(self.width):
-                if (x, y) not in occupied:
-                    return (x, y)
-        return None
-
-    def place_food(self, count: int = 1):
-        for _ in range(count):
-            if len(self.food) >= self.max_food:
-                break
-            p = self.random_empty_cell()
-            if p is None:
-                break
-            self.food.add(p)
-
-    def add_snake(self, snake: Snake, prefer_spawn: bool = True) -> bool:
-        if len(self.snakes) >= 2:
-            return False
-        occupied = set()
-        for s in self.snakes:
-            occupied |= s.occupies()
-        occupied |= set(self.spawn_points)
-        occupied |= self.food
-        if getattr(snake, 'body', None):
-            if self.in_bounds(snake.head) and snake.head not in occupied:
-                valid = True
-                for part in snake.body:
-                    if (not self.in_bounds(part)) or (part in occupied and part != snake.head):
-                        valid = False
-                        break
-                if valid:
-                    self.snakes.append(snake)
-                    return True
-        if prefer_spawn and self.spawn_points:
-            pos = self.spawn_points.pop(0)
-            snake.body = [pos]
-        else:
-            pos = self.random_empty_cell()
-            if pos is None:
-                return False
-            snake.body = [pos]
-        if not self.in_bounds(snake.head):
-            return False
-        self.snakes.append(snake)
-        return True
-
-    def _apply_wrap(self, pos: GridPos) -> GridPos:
-        if self.wrap:
-            x = pos[0] % self.width
-            y = pos[1] % self.height
-            return (x, y)
-        return pos
-
-    def step(self, actions: Optional[Sequence[Optional[Tuple[int, int]]]] = None) -> Tuple[List[Dict], List[float], List[bool], Dict]:
-        self.step_count += 1
-        if actions:
-            for i, a in enumerate(actions):
-                if i < len(self.snakes) and self.snakes[i].alive and a is not None:
-                    self.snakes[i].set_direction(a)
-        next_pos: Dict[Snake, GridPos] = {}
-        for s in self.snakes:
-            if not s.alive:
-                continue
-            hx, hy = s.head
-            dx, dy = s.direction
-            nx, ny = hx + dx, hy + dy
-            nx, ny = self._apply_wrap((nx, ny))
-            next_pos[s] = (nx, ny)
-        n = len(self.snakes)
-        rewards = [0.0 for _ in self.snakes]
-        dones = [not s.alive for s in self.snakes]
-        kill_events = [False] * n
-        suicide_events = [False] * n
-        eat_events = [False] * n
-        for s, pos in list(next_pos.items()):
-            if not self.wrap and not self.in_bounds(pos):
-                s.kill()
-                idx = self.snakes.index(s)
-                rewards[idx] = 0.0
-                dones[idx] = True
-                del next_pos[s]
-        pos_to_snakes: Dict[GridPos, List[Snake]] = {}
-        for s, pos in next_pos.items():
-            pos_to_snakes.setdefault(pos, []).append(s)
-        for pos, snakes in pos_to_snakes.items():
-            if len(snakes) > 1:
-                for s in snakes:
-                    s.kill()
-                    idx = self.snakes.index(s)
-                    rewards[idx] = 0.0
-                    dones[idx] = True
-                    if s in next_pos:
-                        del next_pos[s]
-        snakes_list = list(next_pos.items())
-        for i in range(len(snakes_list)):
-            s1, p1 = snakes_list[i]
-            for j in range(i + 1, len(snakes_list)):
-                s2, p2 = snakes_list[j]
-                if p1 == s2.head and p2 == s1.head:
-                    s1.kill()
-                    s2.kill()
-                    idx1 = self.snakes.index(s1)
-                    idx2 = self.snakes.index(s2)
-                    rewards[idx1] = 0.0
-                    rewards[idx2] = 0.0
-                    dones[idx1] = True
-                    dones[idx2] = True
-                    if s1 in next_pos:
-                        del next_pos[s1]
-                    if s2 in next_pos:
-                        del next_pos[s2]
-        occupied_cells = set()
-        for other in self.snakes:
-            occupied_cells |= set(other.body)
-        for s, pos in list(next_pos.items()):
-            for other in self.snakes:
-                if other is s:
-                    if pos in other.body[1:]:
-                        s.kill()
-                        idx = self.snakes.index(s)
-                        rewards[idx] = self.suicide_penalty
-                        suicide_events[idx] = True
-                        dones[idx] = True
-                        if s in next_pos:
-                            del next_pos[s]
-                        break
-                else:
-                    if pos in other.occupies():
-                        s.kill()
-                        idx = self.snakes.index(s)
-                        rewards[idx] = 0.0
-                        dones[idx] = True
-                        try:
-                            owner_idx = self.snakes.index(other)
-                            # only award kill if owner is alive and did not commit suicide
-                            if other.alive and not suicide_events[owner_idx]:
-                                rewards[owner_idx] += 15.0
-                                kill_events[owner_idx] = True
-                        except ValueError:
-                            pass
-                        if s in next_pos:
-                            del next_pos[s]
-                        break
-        eaters: List[Snake] = []
-        for s, pos in list(next_pos.items()):
-            if pos in self.food:
-                eaters.append(s)
-                self.food.remove(pos)
-                idx = self.snakes.index(s)
-                rewards[idx] += 10.0
-                eat_events[idx] = True
-        for s in self.snakes:
-            if s.alive:
-                grow = (s in eaters)
-                s.step(grow=grow)
-                idx = self.snakes.index(s)
-                rewards[idx] += 0.1
-                dones[idx] = not s.alive
-        self.place_food(self.max_food - len(self.food))
-        observations = [{'head': s.head, 'body': list(s.body), 'alive': s.alive} for s in self.snakes]
-        info = {'step': self.step_count, 'food': list(self.food), 'kill_events': kill_events, 'suicide_events': suicide_events, 'eat_events': eat_events}
-        return observations, rewards, dones, info
-
-    def get_state(self):
-        return {
-            'snakes': [s.body for s in self.snakes],
-            'spawn_points': list(self.spawn_points),
-            'food': list(self.food),
-            'size': (self.width, self.height),
-        }
-
-    def render(self, surface, cell_size: int = 8, show_grid: bool = False, colors: Optional[List[Tuple[int, int, int]]] = None):
-        try:
-            import pygame
-        except Exception:
+    def render(self):
+        if not self.render_enabled:
             return
-        w_pix = self.width * cell_size
-        h_pix = self.height * cell_size
-        surface.fill((0, 0, 0))
-        if show_grid:
-            grid_color = (20, 20, 20)
-            for x in range(0, w_pix, cell_size):
-                pygame.draw.line(surface, grid_color, (x, 0), (x, h_pix))
-            for y in range(0, h_pix, cell_size):
-                pygame.draw.line(surface, grid_color, (0, y), (w_pix, y))
-        for fx, fy in self.food:
-            rect = pygame.Rect(fx * cell_size, fy * cell_size, cell_size, cell_size)
-            pygame.draw.rect(surface, (255, 200, 0), rect)
-        default_colors = [(50, 220, 50), (50, 150, 220)]
-        if colors:
-            default_colors = colors
-        for si, s in enumerate(self.snakes):
-            color = default_colors[si % len(default_colors)]
-            if not s.alive:
-                color = (120, 120, 120)
-            for i, (bx, by) in enumerate(s.body):
-                rect = pygame.Rect(bx * cell_size, by * cell_size, cell_size, cell_size)
-                if i == 0:
-                    pygame.draw.rect(surface, (255, 50, 50), rect)
-                else:
-                    pygame.draw.rect(surface, color, rect)
 
-    def __repr__(self):
-        return f"SnakeEnvironment({self.width}x{self.height}, snakes={len(self.snakes)}, spawns={len(self.spawn_points)}, food={len(self.food)})"
+        self.screen.fill((30, 30, 30))
+
+        fx, fy = self.food
+        pygame.draw.rect(
+            self.screen, (255, 50, 50),
+            (fx * self.cell_size, fy * self.cell_size, self.cell_size, self.cell_size)
+        )
+
+        for i, (x, y) in enumerate(self.snake1.body):
+            color = (50, 200, 255) if i > 0 else (255, 255, 255)
+            pygame.draw.rect(
+                self.screen, color,
+                (x * self.cell_size, y * self.cell_size, self.cell_size, self.cell_size)
+            )
+
+        for i, (x, y) in enumerate(self.snake2.body):
+            color = (255, 200, 50) if i > 0 else (255, 255, 255)
+            pygame.draw.rect(
+                self.screen, color,
+                (x * self.cell_size, y * self.cell_size, self.cell_size, self.cell_size)
+            )
+
+        pygame.display.flip()
+        self.clock.tick(self.fps)
