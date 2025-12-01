@@ -1,94 +1,38 @@
-import sys
 import time
+from snake_env import SnakeEnvironment
+from value_iteration import ValueIteration
 
-MODEL1_PATH = 'model/snake1.pkl'
-MODEL2_PATH = 'model/snake2.pkl'
-RENDER = True
-WIDTH = 32
-HEIGHT = 32
-CELL_SIZE = 8
-FPS = 30
-NUM_GAMES = 10
+env = SnakeEnvironment()
+vi = ValueIteration(env)
 
-try:
-    from agent import SarsaLambdaAgent
-except Exception as e:
-    print("Nie można zaimportować SarsaLambdaAgent z `agent.py`:", e)
-    sys.exit(1)
+vi.load('model/vi.pkl')
+print("Loaded trained Value Iteration model from 'model/vi.pkl'")
+print(len(vi.Q))
 
-try:
-    from snake_env import SnakeEnvironment
-except Exception as e:
-    print("Nie można zaimportować SnakeEnvironment z `snake_env.py`:", e)
-    sys.exit(1)
 
-ag1 = SarsaLambdaAgent()
-ag2 = SarsaLambdaAgent()
-try:
-    ag1.load(MODEL1_PATH)
-    ag2.load(MODEL2_PATH)
-except Exception as e:
-    print("Błąd wczytywania modeli:", e)
-    sys.exit(1)
-
-ag1.epsilon = 0.0
-ag2.epsilon = 0.0
-
-env = SnakeEnvironment(width=WIDTH, height=HEIGHT, render=RENDER, cell_size=CELL_SIZE, fps=FPS)
-
-all_steps = []
-all_r1 = []
-all_r2 = []
-all_len1 = []
-all_len2 = []
-
-for game in range(NUM_GAMES):
-    print(f"\n=== Game {game+1} ===")
-    state1, state2 = env.reset()
-
-    action1 = ag1.choose_action(state1)
-    action2 = ag2.choose_action(state2)
-
+env.enable_render()
+num_test_episodes = 20
+total_rewards = []
+total_lengths = []
+print("Evaluating with graphical representation...")
+for ep in range(num_test_episodes):
+    state = env.reset()
     done = False
-    total_r1 = 0.0
-    total_r2 = 0.0
-    step = 0
-
+    ep_reward = 0
+    steps = 0
     while not done:
-        (next_state1, next_state2), (r1, r2), done = env.step(action1, action2)
-        total_r1 += r1
-        total_r2 += r2
-        step += 1
-        next_a1 = ag1.choose_action(next_state1)
-        next_a2 = ag2.choose_action(next_state2)
-        action1, action2 = next_a1, next_a2
-        if RENDER:
-            time.sleep(1.0 / max(1, env.fps))
+        a1, a2 = vi.choose_action(state)
+        next_state, reward, done = env.step(a1, a2)
+        ep_reward += reward[0] + reward[1]
+        state = next_state
+        steps += 1
+        time.sleep(1.0 / max(1, env.fps))
+    total_rewards.append(ep_reward)
+    avg_length = (len(env.snake1.body) + len(env.snake2.body)) / 2
+    total_lengths.append(avg_length)
+    print(f"Episode {ep+1}: Reward {ep_reward:.2f}, Steps {steps}")
 
-    ag1.reset_traces()
-    ag2.reset_traces()
-
-    s1 = getattr(env, 'snake1', None)
-    s2 = getattr(env, 'snake2', None)
-
-    len1 = len(s1.body) if s1 else 0
-    len2 = len(s2.body) if s2 else 0
-
-    print(f"Steps: {step}")
-    print(f"Total reward snake1: {total_r1:.2f}")
-    print(f"Total reward snake2: {total_r2:.2f}")
-    print(f"Snake1: alive={s1.alive if s1 else False}, length={len1}")
-    print(f"Snake2: alive={s2.alive if s2 else False}, length={len2}")
-
-    all_steps.append(step)
-    all_r1.append(total_r1)
-    all_r2.append(total_r2)
-    all_len1.append(len1)
-    all_len2.append(len2)
-
-print("\n=== Overall Summary ===")
-print(f"Avg steps: {sum(all_steps)/NUM_GAMES:.1f}")
-print(f"Avg reward snake1: {sum(all_r1)/NUM_GAMES:.2f}")
-print(f"Avg reward snake2: {sum(all_r2)/NUM_GAMES:.2f}")
-print(f"Avg length snake1: {sum(all_len1)/NUM_GAMES:.1f}")
-print(f"Avg length snake2: {sum(all_len2)/NUM_GAMES:.1f}")
+avg_reward = sum(total_rewards) / num_test_episodes
+avg_length = sum(total_lengths) / num_test_episodes
+print(f"Average reward over {num_test_episodes} test episodes: {avg_reward:.2f}")
+print(f"Average snake length over {num_test_episodes} test episodes: {avg_length:.2f}")

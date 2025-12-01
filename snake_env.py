@@ -5,7 +5,7 @@ from typing import Tuple, List
 
 
 class SnakeEnvironment:
-    def __init__(self, width=16, height=16, render=True, cell_size=8, fps=60):
+    def __init__(self, width=20, height=20, render=True, cell_size=8, fps=60):
         self.width = width
         self.height = height
         self.render_enabled = render
@@ -20,8 +20,16 @@ class SnakeEnvironment:
 
         self.reset()
 
+    def enable_render(self):
+        if not self.render_enabled:
+            pygame.init()
+            self.screen = pygame.display.set_mode((self.width * self.cell_size, self.height * self.cell_size))
+            self.clock = pygame.time.Clock()
+            pygame.display.set_caption("Two-Snake SARSA Environment")
+            self.render_enabled = True
+
     def reset(self):
-        margin = 5
+        margin = 8
         min_sep = 6
         while True:
             s1_pos = (random.randint(margin, self.width - margin - 1), random.randint(margin, self.height - margin - 1))
@@ -165,6 +173,38 @@ class SnakeEnvironment:
             self.render()
 
         return self.get_state(), (r1, r2), self.done
+
+    def peek_step(self, action1, action2) -> Tuple[Tuple, Tuple[int, int], bool]:
+        if self.done:
+            return self.get_state(), (0, 0), True
+
+        # Save current state
+        saved_snake1_body = self.snake1.body.copy()
+        saved_snake1_direction = self.snake1.direction
+        saved_snake1_alive = self.snake1.alive
+        saved_snake2_body = self.snake2.body.copy()
+        saved_snake2_direction = self.snake2.direction
+        saved_snake2_alive = self.snake2.alive
+        saved_food = self.food
+        saved_done = self.done
+        render_was = self.render_enabled
+
+        # Perform step without rendering
+        self.render_enabled = False
+        next_state, r, done = self.step(action1, action2)
+        self.render_enabled = render_was
+
+        # Restore state
+        self.snake1.body = saved_snake1_body
+        self.snake1.direction = saved_snake1_direction
+        self.snake1.alive = saved_snake1_alive
+        self.snake2.body = saved_snake2_body
+        self.snake2.direction = saved_snake2_direction
+        self.snake2.alive = saved_snake2_alive
+        self.food = saved_food
+        self.done = saved_done
+
+        return next_state, r, done
 
     def _in_bounds(self, pos):
         x, y = pos
