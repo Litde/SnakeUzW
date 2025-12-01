@@ -18,11 +18,15 @@ class SnakeEnvironment:
             self.clock = pygame.time.Clock()
             pygame.display.set_caption("Two-Snake SARSA Environment")
 
+        # track previous distance to food for each snake
+        self.prev_dist1 = None
+        self.prev_dist2 = None
+
         self.reset()
 
     def reset(self):
-        margin = 5
-        min_sep = 6
+        margin = 4
+        min_sep = 8
         while True:
             s1_pos = (random.randint(margin, self.width - margin - 1), random.randint(margin, self.height - margin - 1))
             s2_pos = (random.randint(margin, self.width - margin - 1), random.randint(margin, self.height - margin - 1))
@@ -32,6 +36,9 @@ class SnakeEnvironment:
         self.snake2 = Snake(id=2, initial_position=s2_pos, initial_length=3, direction=DIRECTIONS["LEFT"])
         self.food = self._random_empty_cell()
         self.done = False
+        # initialize distances for shaped reward using current heads
+        self.prev_dist1 = self._manhattan(self.snake1.head, self.food)
+        self.prev_dist2 = self._manhattan(self.snake2.head, self.food)
         return self.get_state()
 
     def _random_empty_cell(self):
@@ -51,19 +58,28 @@ class SnakeEnvironment:
         x, y = head
         dx, dy = direction
 
-        front = (x + dx, y + dy)
-        left  = (x + dy, y - dx)
-        right = (x - dy, y + dx)
+        # Precompute occupied set once
+        occupied = self.snake1.occupies() | self.snake2.occupies()
 
-        def blocked(pos):
-            px, py = pos
-            if px < 0 or px >= self.width: return 1
-            if py < 0 or py >= self.height: return 1
-            if pos in self.snake1.occupies(): return 1
-            if pos in self.snake2.occupies(): return 1
-            return 0
+        def dist_in_dir(start_x, start_y, dir_dx, dir_dy):
+            d = 0
+            cx, cy = start_x, start_y
+            while 0 <= cx < self.width and 0 <= cy < self.height:
+                cx += dir_dx
+                cy += dir_dy
+                d += 1
+                if (cx, cy) in occupied:
+                    return d
+            return d  # distance to wall if no obstacle
 
-        return blocked(front), blocked(left), blocked(right)
+        front_dist = dist_in_dir(x, y, dx, dy)
+        left_dist = dist_in_dir(x, y, dy, -dx)
+        right_dist = dist_in_dir(x, y, -dy, dx)
+        # back_dist = dist_in_dir(x, y, -dx, -dy)  # Removed back distance
+
+        # Normalize by grid size
+        norm = self.width + self.height
+        return front_dist / norm, left_dist / norm, right_dist / norm  # Removed back_dist / norm
 
     def _state_for(self, me, other):
         ax, ay = me.head
@@ -77,13 +93,20 @@ class SnakeEnvironment:
         dy_enemy = by - ay
 
         def bin(v):
-            if v < -5: return -2
+            if v < -20: return -2
             if v < 0: return -1
             if v == 0: return 0
-            if v <= 5: return 1
+            if v <= 20: return 1
             return 2
 
-        front, left, right = self._danger(me.head, me.direction)
+        front, left, right = self._danger(me.head, me.direction)  # Removed back danger
+
+        normalized_dist_food = self._manhattan(me.head, self.food) / (self.width + self.height)
+
+        # Encode direction as one-hot
+        dir_map = {DIRECTIONS['UP']: 0, DIRECTIONS['RIGHT']: 1, DIRECTIONS['DOWN']: 2, DIRECTIONS['LEFT']: 3}
+        dir_index = dir_map.get(me.direction, 0)
+        one_hot_dir = [1 if i == dir_index else 0 for i in range(4)]
 
         return (
             bin(dx_food),
@@ -93,7 +116,9 @@ class SnakeEnvironment:
             front,
             left,
             right,
-        )
+        ) + (
+            normalized_dist_food,
+        ) + tuple(one_hot_dir)
 
     def get_state(self):
         return self._state_for(self.snake1, self.snake2), self._state_for(self.snake2, self.snake1)
@@ -113,41 +138,45 @@ class SnakeEnvironment:
         dx2, dy2 = self.snake2.direction
         new_head2 = (hx2 + dx2, hy2 + dy2)
 
-        r1 = 0
-        r2 = 0
+        r1 = 0.0
+        r2 = 0.0
 
+        # collisions with walls
         if not self._in_bounds(new_head1):
             self.snake1.kill()
-            r1 = -1
+            r1 -= 3.0
             self.done = True
 
         if not self._in_bounds(new_head2):
             self.snake2.kill()
-            r2 = -1
+            r2 -= 3.0
             self.done = True
 
+        # head-on collision
         if new_head1 == new_head2:
             self.snake1.kill()
             self.snake2.kill()
-            r1 = r2 = -1
+            r1 -= 3.0
+            r2 -= 3.0
             self.done = True
         else:
+            # collisions with other snake's body
             if new_head1 in self.snake2.occupies():
                 self.snake1.kill()
-                r1 = -2
+                r1 -= 3.0
                 self.done = True
             if new_head2 in self.snake1.occupies():
                 self.snake2.kill()
-                r2 = -2
+                r2 -= 3.0
                 self.done = True
 
         grow1 = (new_head1 == self.food) and self.snake1.alive
         grow2 = (new_head2 == self.food) and self.snake2.alive and not grow1
 
         if grow1:
-            r1 += 1
+            r1 += 10.0
         if grow2:
-            r2 += 1
+            r2 += 10.0
 
         if self.snake1.alive:
             self.snake1.step(grow=grow1)
@@ -157,14 +186,37 @@ class SnakeEnvironment:
         if grow1 or grow2:
             self.food = self._random_empty_cell()
 
+        # small step penalty + distance-based shaping using *new* heads
         if not self.done:
-            r1 -= 0.005
-            r2 -= 0.005
+            new_dist1 = self._manhattan(self.snake1.head, self.food)
+            new_dist2 = self._manhattan(self.snake2.head, self.food)
+
+            # living bonus
+            r1 += 0.2
+            r2 += 0.2
+
+            # reward moving closer to food, punish moving away
+            if self.prev_dist1 is not None:
+                r1 += 0.2 * (self.prev_dist1 - new_dist1)
+            if self.prev_dist2 is not None:
+                r2 += 0.2 * (self.prev_dist2 - new_dist2)
+
+            self.prev_dist1 = new_dist1
+            self.prev_dist2 = new_dist2
+        else:
+            # on terminal step, reset distance trackers for next episode
+            self.prev_dist1 = None
+            self.prev_dist2 = None
 
         if self.render_enabled:
             self.render()
 
         return self.get_state(), (r1, r2), self.done
+
+    def _manhattan(self, a, b):
+        ax, ay = a
+        bx, by = b
+        return abs(ax - bx) + abs(ay - by)
 
     def _in_bounds(self, pos):
         x, y = pos
@@ -198,3 +250,30 @@ class SnakeEnvironment:
 
         pygame.display.flip()
         self.clock.tick(self.fps)
+
+    # Optional helper to query a transition without changing env (useful for planning)
+    def peek_step(self, action1, action2):
+        if self.done:
+            return self.get_state(), (0, 0), True
+
+        snake1_body = list(self.snake1.body)
+        snake2_body = list(self.snake2.body)
+        snake1_dir = self.snake1.direction
+        snake2_dir = self.snake2.direction
+        snake1_alive = self.snake1.alive
+        snake2_alive = self.snake2.alive
+        food = self.food
+        done = self.done
+
+        state, reward, done_flag = self.step(action1, action2)
+
+        self.snake1.body = snake1_body
+        self.snake2.body = snake2_body
+        self.snake1.direction = snake1_dir
+        self.snake2.direction = snake2_dir
+        self.snake1.alive = snake1_alive
+        self.snake2.alive = snake2_alive
+        self.food = food
+        self.done = done
+
+        return state, reward, done_flag
