@@ -251,6 +251,25 @@ class SnakeEnvironment:
         pygame.display.flip()
         self.clock.tick(self.fps)
 
+    def copy_state_to(self, target_env):
+        """Helper method to copy state to another environment instance."""
+        from snake import Snake
+
+        target_env.snake1 = Snake(id=1, initial_position=self.snake1.head, initial_length=1)
+        target_env.snake1.body = list(self.snake1.body)
+        target_env.snake1.direction = self.snake1.direction
+        target_env.snake1.alive = self.snake1.alive
+
+        target_env.snake2 = Snake(id=2, initial_position=self.snake2.head, initial_length=1)
+        target_env.snake2.body = list(self.snake2.body)
+        target_env.snake2.direction = self.snake2.direction
+        target_env.snake2.alive = self.snake2.alive
+
+        target_env.food = self.food
+        target_env.done = self.done
+        target_env.prev_dist1 = self.prev_dist1
+        target_env.prev_dist2 = self.prev_dist2
+
     # Optional helper to query a transition without changing env (useful for planning)
     def peek_step(self, action1, action2):
         if self.done:
