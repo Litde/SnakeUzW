@@ -1,38 +1,96 @@
-import time
-from snake_env import SnakeEnvironment
-from value_iteration import ValueIteration
+import pygame
+from snake import Snake
+from snake_env import ACTIONS, SnakeEnvironment
+from value_iteration import load
 
-env = SnakeEnvironment()
-vi = ValueIteration(env)
-
-vi.load('model/vi.pkl')
-print("Loaded trained Value Iteration model from 'model/vi.pkl'")
-print(len(vi.Q))
+FPS = 40
+cell_size = 8
+width, height = 16, 16
 
 
-env.enable_render()
-num_test_episodes = 20
-total_rewards = []
-total_lengths = []
-print("Evaluating with graphical representation...")
-for ep in range(num_test_episodes):
-    state = env.reset()
-    done = False
-    ep_reward = 0
-    steps = 0
-    while not done:
-        a1, a2 = vi.choose_action(state)
-        next_state, reward, done = env.step(a1, a2)
-        ep_reward += reward[0] + reward[1]
-        state = next_state
-        steps += 1
-        time.sleep(1.0 / max(1, env.fps))
-    total_rewards.append(ep_reward)
-    avg_length = (len(env.snake1.body) + len(env.snake2.body)) / 2
-    total_lengths.append(avg_length)
-    print(f"Episode {ep+1}: Reward {ep_reward:.2f}, Steps {steps}")
+optimal_policy, optimal_value = load('model/vi.pkl')
 
-avg_reward = sum(total_rewards) / num_test_episodes
-avg_length = sum(total_lengths) / num_test_episodes
-print(f"Average reward over {num_test_episodes} test episodes: {avg_reward:.2f}")
-print(f"Average snake length over {num_test_episodes} test episodes: {avg_length:.2f}")
+env = SnakeEnvironment(width=width, height=height, max_food=1, wrap=False)
+
+pygame.init()
+screen = pygame.display.set_mode((width * cell_size, height * cell_size))
+clock = pygame.time.Clock()
+
+death_message = ""
+lengths = [0, 0]
+scores = [0.0, 0.0]
+for i in range(10):
+    center_x, center_y = width // 2, height // 2
+    env.reset()
+    p1 = env.random_empty_cell()
+    p2 = env.random_empty_cell()
+    env.add_spawn_point(p1)
+    env.add_spawn_point(p2)
+    s1 = Snake(id=1, initial_position=p1)
+    s2 = Snake(id=2, initial_position=p2)
+    env.add_snake(s1, prefer_spawn=True)
+    env.add_snake(s2, prefer_spawn=True)
+    env.place_food()
+
+    running = True
+    both_dead = False
+    episode_rewards = [0.0, 0.0]
+    font = pygame.font.SysFont(None, 24)
+    death_timer = 0
+    prev_alive = [s.alive for s in env.snakes]
+
+    states = [env.get_state(s1.head, s2.body, env.get_closest_food(s1.head)),
+              env.get_state(s2.head, s1.body, env.get_closest_food(s2.head))]
+    step = 0
+    while running:
+        for event in pygame.event.get():
+            if event.type == pygame.QUIT:
+                running = False
+            elif event.type == pygame.KEYDOWN:
+                if event.key == pygame.K_ESCAPE:
+                    running = False
+
+        if not both_dead:
+            step += 1
+            a1 = optimal_policy[states[0]]
+            a2 = optimal_policy[states[1]]
+            acts = [ACTIONS[a1], ACTIONS[a2]]
+            next_states, rewards, dones = env.step(acts)
+
+            for i, r in enumerate(rewards):
+                episode_rewards[i] += r
+
+            for i, s in enumerate(env.snakes):
+                if prev_alive[i] and not s.alive:
+                    death_message = f"Snake {s.id} died"
+                    idx = env.snakes.index(s)
+                    lengths[idx] += len(s.body)
+                    scores[idx] += episode_rewards[idx]
+                    death_timer = 50
+            prev_alive = [s.alive for s in env.snakes]
+            states = next_states.copy()
+            if all(not s.alive for s in env.snakes):
+                both_dead = True
+                death_message = 'Both snakes died. Press ESC to exit'
+                death_timer = -1
+                # print(step)
+                # running = False
+
+        if death_timer > 0:
+            death_timer -= 1
+
+        env.render(screen, cell_size=cell_size, show_grid=False)
+
+        t_surface = font.render(
+            f"Step: {env.step_count}  R1: {episode_rewards[0]:.1f}  R2: {episode_rewards[1]:.1f}",
+            True, (255, 255, 255))
+        screen.blit(t_surface, (5, 5))
+
+        if death_timer != 0 and death_message:
+            dm = font.render(death_message, True, (255, 200, 50))
+            screen.blit(dm, (5, 30))
+
+        pygame.display.flip()
+        clock.tick(FPS)
+
+pygame.quit()

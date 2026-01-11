@@ -1,5 +1,4 @@
 from typing import List, Tuple
-import pickle
 
 Direction = Tuple[int, int]
 
@@ -10,7 +9,6 @@ DIRECTIONS = {
     'RIGHT': (1, 0),
 }
 
-
 class Snake:
     def __init__(self, id: int = 0, initial_position=(0, 0), initial_length: int = 3, direction: Direction = DIRECTIONS['RIGHT']):
         self.id = id
@@ -19,6 +17,7 @@ class Snake:
         dx, dy = direction
         self.body: List[Tuple[int, int]] = []
         x0, y0 = initial_position
+        self.grow = False
         for i in range(initial_length):
             self.body.append((x0 - i * dx, y0 - i * dy))
 
@@ -27,7 +26,14 @@ class Snake:
         return self.body[0]
 
     def occupies(self):
-        return set(self.body)
+        return self.body
+
+    def get_new_pos(self):
+        if not self.alive:
+            return self.head
+        dx, dy = self.direction
+        hx, hy = self.head
+        return hx + dx, hy + dy
 
     def set_direction(self, new_dir: Direction):
         ndx, ndy = new_dir
@@ -36,14 +42,17 @@ class Snake:
             return
         self.direction = new_dir
 
-    def step(self, grow: bool = False):
-        if not self.alive:
-            return self.head
-        dx, dy = self.direction
-        hx, hy = self.head
-        new_head = (hx + dx, hy + dy)
+    def step(self, new_pos):
+        # if not self.alive:
+        #     return self.head
+        # dx, dy = self.direction
+        # hx, hy = self.head
+        moved = True
+        if new_pos == self.head:
+            moved = False
+        new_head = new_pos
         self.body.insert(0, new_head)
-        if not grow:
+        if not self.grow and moved:
             self.body.pop()
         return new_head
 
